@@ -49,3 +49,19 @@ This means the program should typically terminate like so:
 4. MotionDetector keeps processing frames from reading queue and placing modified frames onto writing queue until it pops a `None` from the reading queue. It then pushes a `None` onto the writing queue, and exits.
 5. Writer keeps writing frames from the writing queue until it sees `None`. It closes its output file, and exits.
 6. Main thread exits now that every child thread has joined.
+
+### "Smart" flushing queue
+*Note that this system was designed for a **file** input, not a live webcam input. If this smart flushing occurs for the live webcam, then that means things are running too slowly!*
+
+When reading from video file, the Reader can easily read *many more frames than can be processed*. This means the reading queue could fill up entirely, which then grinds things to a halt as the reading queue starts blocking the reading thread and wasting CPU time on sleeping.
+
+My solution to this was to use a "smart" sleeping schedule for the Reader. When the Reader detects that its queue is >90% full, I let the Reader sleep for some time so it can let the MotionDetector thread make more use of the CPU. However, we need to figure out *how long* to sleep. If we sleep for too long, then the MotionDetector could entirely drain the reading queue before the Reader starts back up, meaning no work will be done for some time! Too little sleep and we're probably introducing (admittedly very little) inefficiency in having to constantly sleep and switching between threads). The ideal sleep time would end with the reading queue being *near*-empty, but this time will obviously depend on factors such as the hardware being used, the resolution of the video, etc. 
+
+I therefore use that "smart" sleeping. I set some arbitrary thresholds for the "sweet spot" of how full the queue should be when the Reader ends its sleep, somewhere between 5-15% full. If the Reader ends its sleep with the queue being emptier than 5%, then the sleep time is reduced by some arbitrary factor. If the Reader ends its sleep with the queue being fuller than 15%, the sleep time is increased slightly. I also added an extra edge case where if the queue size ends up being <=2 frames (again arbitrary), then the sleep time is reduced more drastically, so we can more quickly find the ideal sleep time.
+ 
+As a sidenote, python's `Queue.qsize()` method only *approximates* the queue's size, which is why I allow some leeway in my chosen thresholds (see [the docs](https://docs.python.org/3/library/queue.html#queue.Queue.qsize)).
+
+Also, as I mentioned before, this system *should not occur when using a webcam input*. This would mean that the processing and writing cannot keep up with the reading, i.e. the program is not realtime. We would not want to pause reading from a webcam, since that means we're losing actual data for that time period!
+
+### Main thread sleeping
+Similar to the Reader thread sleeping when its buffer is being drained, my main thread sleeps for 5 seconds every iteration of its main loop. I do this since the main thread is purely there to watch out for a stop signal/interrupt and let the child threads know. If I had no sleep inside of the main thread, it would needlessly query all of its child threads' statuses many times a second, wasting CPU time.
